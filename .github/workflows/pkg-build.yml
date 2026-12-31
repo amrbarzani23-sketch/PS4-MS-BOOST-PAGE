@@ -38,14 +38,14 @@ jobs:
       - name: Build create-fself
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself
+          rm -rf /tmp/create-fself /tmp/create-fself-bin
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-          find /tmp/create-fself -name "go.mod" -exec sed -i 's/\\/\//g' {} +
           cd /tmp/create-fself
-          go work init
-          find . -name "go.mod" -exec dirname {} \; | sort -u | xargs -r go work use
+          rm -f go.work go.work.sum
+          go mod init github.com/OpenOrbis/create-fself
+          find . -name "go.mod" -not -path "./go.mod" -exec sed -i 's/\\/\//g' {} +
           cd /tmp/create-fself/cmd/create-fself
-          go build -o /tmp/create-fself-bin .
+          go build -mod=mod -o /tmp/create-fself-bin .
           /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
