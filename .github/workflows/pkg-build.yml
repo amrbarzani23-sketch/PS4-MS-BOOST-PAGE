@@ -1,40 +1,3 @@
-name: Build Rave34 PS4 PKG
-
-permissions:
-  contents: write
-
-on:
-  workflow_dispatch:
-    inputs:
-      title_id:
-        description: "Title ID (9 chars)"
-        required: true
-        default: "RV3400001"
-      app_title:
-        description: "App Title"
-        required: true
-        default: "Rave34"
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  build-pkg:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install tools & libssl1.1
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld curl unzip python3 golang-go ca-certificates file
-          curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
-          sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
-
       - name: Build create-fself
         run: |
           set -euo pipefail
@@ -43,115 +6,22 @@ jobs:
 
           python3 - <<'PY'
           import pathlib, re
-          mod = pathlib.Path("/tmp/create-fself/cmd/create-fself/go.mod")
-          text = mod.read_text(encoding="utf-8").replace("\r\n", "\n")
-          # Remove any block directive (replace (...), require (...), etc.) cleanly
-          text = re.sub(r"(?ms)^[a-z]+\s*\(\s*\n.*?\n\)\s*\n?", "", text)
-          # Remove single-line replace directives
-          text = re.sub(r"(?m)^replace\s+.*\n?", "", text)
-          # Drop any orphan parentheses
-          lines = [ln for ln in text.splitlines() if ln.strip() not in ("(", ")")]
-          mod.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          root = pathlib.Path("/tmp/create-fself")
+          for mod in root.rglob("go.mod"):
+              text = mod.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\\", "/")
+              text = re.sub(r"(github\.com/OpenOrbis/create-fself/pkg/fself)\s*=>\s*[^\s\n]+", rf"\1 => {root}/pkg/fself", text)
+              text = re.sub(r"(github\.com/OpenOrbis/create-fself/pkg/oelf)\s*=>\s*[^\s\n]+", rf"\1 => {root}/pkg/oelf", text)
+              text = re.sub(r"(?m)^(require\s+github\.com/OpenOrbis/create-fself/pkg/fself)\s+\S+", r"\1 v0.0.0", text)
+              text = re.sub(r"(?m)^(require\s+github\.com/OpenOrbis/create-fself/pkg/oelf)\s+\S+", r"\1 v0.0.0", text)
+              mod.write_text(text, encoding="utf-8")
           PY
+
+          cat >> /tmp/create-fself/cmd/create-fself/go.mod <<'EOF'
+
+replace github.com/OpenOrbis/create-fself/pkg/fself => /tmp/create-fself/pkg/fself
+replace github.com/OpenOrbis/create-fself/pkg/oelf => /tmp/create-fself/pkg/oelf
+EOF
 
           cd /tmp/create-fself/cmd/create-fself
-          GOWORK=off go mod tidy
           GOWORK=off go build -o /tmp/create-fself-bin .
           /tmp/create-fself-bin -h || true
-
-      - name: Download PkgTool.Core
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/pkgtool
-          curl -fsSL https://github.com/maxton/LibOrbisPkg/releases/download/v0.2/PkgTool.Core-linux-x64-0.2.231.zip -o /tmp/pkgtool.zip
-          unzip -qo /tmp/pkgtool.zip -d /tmp/pkgtool
-          PKG_BIN=$(find /tmp/pkgtool -type f -name "PkgTool.Core" | head -n 1)
-          test -n "$PKG_BIN"
-          chmod +x "$PKG_BIN"
-          echo "PKG_BIN=$PKG_BIN" >> "$GITHUB_ENV"
-
-      - name: Compile & fake-sign eboot.bin (60 FPS, no URLs)
-        run: |
-          set -euo pipefail
-          mkdir -p pkg_src/sce_sys dist build_elf
-          test -f src/main.cpp
-
-          clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -fno-exceptions -fno-rtti \
-            -fPIC -O3 -Isrc -c src/main.cpp -o build_elf/main.o
-
-          ld.lld -m elf_x86_64_fbsd -shared build_elf/main.o -o build_elf/eboot.elf
-
-          if /tmp/create-fself-bin -in build_elf/eboot.elf --eboot pkg_src/eboot.bin --paid 0x3800000000000011 2>/dev/null; then
-            true
-          else
-            /tmp/create-fself-bin -in build_elf/eboot.elf -eboot pkg_src/eboot.bin
-          fi
-          ls -lh pkg_src/eboot.bin
-
-      - name: Build param.sfo, GP4 & .pkg
-        env:
-          TITLE_ID: ${{ inputs.title_id }}
-          APP_TITLE: ${{ inputs.app_title }}
-        run: |
-          set -euo pipefail
-          "$PKG_BIN" sfo_new pkg_src/sce_sys/param.sfo
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-RAVE340000000001"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "$APP_TITLE"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo APP_VER --type Utf8 --maxsize 8 --value "01.00"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value "01.00"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo CATEGORY --type Utf8 --maxsize 4 --value "gd"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
-
-          if [ -f sce_sys/icon0.png ]; then
-            cp sce_sys/icon0.png pkg_src/sce_sys/icon0.png
-          else
-            python3 - <<'PY'
-            import struct, zlib
-            def png(w, h, rgba):
-                def chunk(tag, data):
-                    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-                raw = b"".join(b"\x00" + rgba for _ in range(h))
-                return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-            open("pkg_src/sce_sys/icon0.png", "wb").write(png(64, 64, b"\x0b\x12\x22\xff" * 64))
-            PY
-          fi
-
-          python3 - <<'PY'
-          import os, xml.etree.ElementTree as ET
-          title_id = os.environ["TITLE_ID"]
-          content_id = f"IV0000-{title_id}_00-RAVE340000000001"
-          pkg = ET.Element("psproject", fmt="gp4", version="1000")
-          vol = ET.SubElement(pkg, "volume")
-          ET.SubElement(vol, "volume_type").text = "pkg_ps4_app"
-          ET.SubElement(vol, "volume_id").text = "PS4VOLUME"
-          ET.SubElement(vol, "volume_ts").text = "2026-12-31 00:00:00"
-          ET.SubElement(vol, "package", content_id=content_id, passcode="00000000000000000000000000000000", storage_type="digital50", app_type="full")
-          files = ET.SubElement(pkg, "files", img_no="0")
-          for root, _, fnames in os.walk("pkg_src"):
-              for fn in fnames:
-                  full = os.path.join(root, fn)
-                  rel = os.path.relpath(full, "pkg_src").replace("\\", "/")
-                  ET.SubElement(files, "file", targ_path=rel, orig_path=full)
-          rootdir = ET.SubElement(pkg, "rootdir")
-          ET.SubElement(rootdir, "dir", targ_name="sce_sys")
-          ET.ElementTree(pkg).write("app.gp4", encoding="utf-8", xml_declaration=True)
-          PY
-
-          "$PKG_BIN" pkg_build app.gp4 dist
-          find dist -maxdepth 2 -type f -exec ls -lh {} +
-          test -n "$(find dist -name '*.pkg' -size +0c)"
-
-      - name: Upload PS4 PKG artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ps4-pkg-${{ inputs.title_id }}
-          path: dist/*.pkg
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: rave34-pkg-${{ github.run_number }}
-          name: Rave34 PS4 PKG Build ${{ github.run_number }}
-          body: Install with GoldHEN Debug Settings -> Game -> Package Installer.
-          files: dist/*.pkg
