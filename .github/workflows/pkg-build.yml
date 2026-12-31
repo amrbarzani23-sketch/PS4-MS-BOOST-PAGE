@@ -40,6 +40,7 @@ jobs:
           set -euo pipefail
           rm -rf /tmp/create-fself
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+          find /tmp/create-fself -name "go.mod" -exec sed -i 's/\\/\//g' {} +
           cd /tmp/create-fself
           go work init
           find . -name "go.mod" -exec dirname {} \; | sort -u | xargs -r go work use
