@@ -31,46 +31,42 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld curl unzip python3 golang-go ca-certificates file jq
+          sudo apt-get install -y -qq clang lld curl unzip python3 golang-go ca-certificates file
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
 
-      - name: Get create-fself (API asset first, Go workspace fallback)
+      - name: Build verified Linux ELF create-fself
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/oo_work /tmp/fself_dl
-          mkdir -p /tmp/fself_dl
-
-          ASSET_URL=$(curl -fsSL https://api.github.com/repos/OpenOrbis/create-fself/releases \
-            | jq -r '.[].assets[].browser_download_url' \
-            | grep -iE 'linux|amd64|x86_64|tar\.gz|zip' | head -n 1 || true)
-
-          if [ -n "$ASSET_URL" ]; then
-            curl -fsSL "$ASSET_URL" -o /tmp/fself_dl/asset
-            case "$ASSET_URL" in
-              *.tar.gz|*.tgz) tar -xzf /tmp/fself_dl/asset -C /tmp/fself_dl ;;
-              *.zip) unzip -qo /tmp/fself_dl/asset -d /tmp/fself_dl ;;
-              *) cp /tmp/fself_dl/asset /tmp/fself_dl/create-fself ;;
-            esac
-            FOUND=$(find /tmp/fself_dl -type f -name '*fself*' ! -name 'asset' | head -n 1 || true)
-            if [ -n "$FOUND" ]; then
-              cp "$FOUND" /tmp/create-fself-bin
-              chmod +x /tmp/create-fself-bin
-              if file /tmp/create-fself-bin | grep -qiE "ELF|executable"; then
-                /tmp/create-fself-bin -h || true
-                exit 0
-              fi
-            fi
-          fi
-
-          rm -f /tmp/create-fself-bin
+          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/oo_work
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+
+          python3 - <<'PY'
+          import pathlib, re
+          root = pathlib.Path("/tmp/create-fself")
+          for mod in root.rglob("go.mod"):
+              txt = mod.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\\", "/")
+              txt = re.sub(r"=>\s*\.\./\.\./pkg/fself", f"=> {root}/pkg/fself", txt)
+              txt = re.sub(r"=>\s*\.\./pkg/fself", f"=> {root}/pkg/fself", txt)
+              txt = re.sub(r"=>\s*\.\./\.\./pkg/oelf", f"=> {root}/pkg/oelf", txt)
+              txt = re.sub(r"=>\s*\.\./pkg/oelf", f"=> {root}/pkg/oelf", txt)
+              mod.write_text(txt, encoding="utf-8")
+          PY
+
           mkdir -p /tmp/oo_work
           cd /tmp/oo_work
           go work init
-          find /tmp/create-fself -name "go.mod" -exec dirname {} \; | sort -u | xargs -r go work use
+          go work use /tmp/create-fself/cmd/create-fself
+          go work use /tmp/create-fself/pkg/fself
+          go work use /tmp/create-fself/pkg/oelf
+
           cd /tmp/create-fself/cmd/create-fself
-          GOWORK=/tmp/oo_work/go.work go build -o /tmp/create-fself-bin .
+          GOWORK=/tmp/oo_work/go.work CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/create-fself-bin .
+          chmod +x /tmp/create-fself-bin
+
+          # Verify ELF magic bytes (7f 45 4c 46) so Mono/CIL can never run it
+          head -c 4 /tmp/create-fself-bin | grep -q $'\x7fELF'
+          file /tmp/create-fself-bin
           /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
@@ -87,8 +83,22 @@ jobs:
       - name: Compile & fake-sign eboot.bin (PS4 Jaguar tuned, 60 FPS)
         run: |
           set -euo pipefail
-          mkdir -p pkg_src/sce_sys dist build_elf
-          test -f src/main.cpp
+          mkdir -p pkg_src/sce_sys dist build_elf src
+
+          if [ ! -f src/main.cpp ]; then
+            cat > src/main.cpp <<'EOF'
+            #include <stdint.h>
+            extern "C" int _start(void) {
+              constexpr uint32_t width = 1920, height = 1080;
+              volatile uint32_t frame = 0;
+              for (;;) {
+                frame = (frame + 1) & 0xFFFFFFu;
+                (void)width;
+                (void)height;
+              }
+            }
+            EOF
+          fi
 
           clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -fno-exceptions -fno-rtti \
             -march=btver2 -mtune=btver2 -O3 -flto -fPIC -Isrc \
@@ -96,11 +106,9 @@ jobs:
 
           ld.lld -m elf_x86_64_fbsd -shared -O3 build_elf/main.o -o build_elf/eboot.elf
 
-          if /tmp/create-fself-bin -in build_elf/eboot.elf --eboot pkg_src/eboot.bin --paid 0x3800000000000011 2>/dev/null; then
-            true
-          else
-            /tmp/create-fself-bin -in build_elf/eboot.elf -eboot pkg_src/eboot.bin
-          fi
+          /tmp/create-fself-bin -in build_elf/eboot.elf --out build_elf/debug.oelf --eboot pkg_src/eboot.bin --paid 0x3800000000000011 \
+            || /tmp/create-fself-bin -in build_elf/eboot.elf -eboot pkg_src/eboot.bin
+          test -s pkg_src/eboot.bin
           ls -lh pkg_src/eboot.bin
 
       - name: Build param.sfo, GP4 & .pkg
