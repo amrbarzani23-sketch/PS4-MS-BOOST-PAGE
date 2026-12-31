@@ -23,6 +23,8 @@ jobs:
   build-pkg:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    env:
+      OO_PS4_TOOLCHAIN: /tmp/oo_toolchain
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,7 +40,7 @@ jobs:
       - name: Build create-fself (flat single-module, no go.work)
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/fself_flat /tmp/create-fself-bin
+          rm -rf /tmp/create-fself /tmp/fself_flat /tmp/create-fself-bin /tmp/oo_toolchain
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
 
           python3 - <<'PY'
@@ -72,7 +74,11 @@ jobs:
           chmod +x /tmp/create-fself-bin
           head -c 4 /tmp/create-fself-bin | grep -q $'\x7fELF'
           file /tmp/create-fself-bin
-          /tmp/create-fself-bin -h || true
+
+          mkdir -p /tmp/oo_toolchain/bin/linux
+          cp /tmp/create-fself-bin /tmp/oo_toolchain/bin/linux/create-fself
+          chmod +x /tmp/oo_toolchain/bin/linux/create-fself
+          OO_PS4_TOOLCHAIN=/tmp/oo_toolchain /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
         run: |
@@ -89,6 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p pkg_src/sce_sys dist build_elf src
+          export OO_PS4_TOOLCHAIN=/tmp/oo_toolchain
 
           python3 - <<'PY'
           import pathlib
@@ -115,7 +122,8 @@ jobs:
 
           ld.lld -m elf_x86_64_fbsd -shared -O3 build_elf/main.o -o build_elf/eboot.elf
 
-          /tmp/create-fself-bin -in build_elf/eboot.elf --out build_elf/debug.oelf --eboot pkg_src/eboot.bin --paid 0x3800000000000011 \
+          /tmp/create-fself-bin -in build_elf/eboot.elf --out pkg_src/eboot.bin --paid 0x3800000000000011 \
+            || /tmp/create-fself-bin -in build_elf/eboot.elf --eboot pkg_src/eboot.bin \
             || /tmp/create-fself-bin -in build_elf/eboot.elf -eboot pkg_src/eboot.bin
           test -s pkg_src/eboot.bin
           ls -lh pkg_src/eboot.bin
@@ -187,4 +195,3 @@ jobs:
           name: Rave34 PS4 PKG Build ${{ github.run_number }}
           body: Install with GoldHEN Debug Settings -> Game -> Package Installer.
           files: dist/*.pkg
-
