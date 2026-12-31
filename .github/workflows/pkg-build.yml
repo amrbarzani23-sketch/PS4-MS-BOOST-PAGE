@@ -1,4 +1,4 @@
-name: Build PS4 PKG & iOS IPA
+name: Build Eave34 PS4 PKG, iOS IPA & Windows
 
 permissions:
   contents: write
@@ -9,19 +9,19 @@ on:
       title_id:
         description: "Title ID (9 chars)"
         required: true
-        default: "B7WUP0001"
+        default: "EV3400001"
       app_title:
         description: "App Title"
         required: true
-        default: "B7 Wuppertal"
+        default: "Eave34"
       target_url:
-        description: "iOS Web URL"
+        description: "Target Web URL"
         required: true
-        default: "https://b7.talfahrt.dev"
+        default: "https://eave34.com"
       ios_bundle_id:
         description: "iOS Bundle ID"
         required: true
-        default: "com.rave34.b7wuppertal"
+        default: "com.eave34.app"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -43,26 +43,28 @@ jobs:
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y
 
-      - name: Build create-fself
+      - name: Get create-fself (release binary first, Go fallback)
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/oo_work
+          rm -rf /tmp/create-fself /tmp/create-fself-bin
+          mkdir -p /tmp/fself_dl
+          if curl -fsSL https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself-linux -o /tmp/create-fself-bin 2>/dev/null || \
+             curl -fsSL https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself -o /tmp/create-fself-bin 2>/dev/null; then
+            chmod +x /tmp/create-fself-bin
+            file /tmp/create-fself-bin | grep -qiE "ELF|executable" && exit 0 || true
+          fi
+
+          rm -f /tmp/create-fself-bin
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
           python3 - <<'PY'
-          import pathlib, re
+          import pathlib
           root = pathlib.Path("/tmp/create-fself")
           for mod in root.rglob("go.mod"):
-              txt = mod.read_text(encoding="utf-8")
-              txt = txt.replace("\\", "/")
-              txt = re.sub(r"=>\s*\.\./\.\.", f"=> {root}", txt)
+              txt = mod.read_text(encoding="utf-8").replace("\\", "/")
               mod.write_text(txt, encoding="utf-8")
           PY
-          mkdir -p /tmp/oo_work
-          cd /tmp/oo_work
-          go work init
-          find /tmp/create-fself -name "go.mod" -exec dirname {} \; | sort -u | xargs -r go work use
           cd /tmp/create-fself/cmd/create-fself
-          GOWORK=/tmp/oo_work/go.work go build -o /tmp/create-fself-bin .
+          GOWORK=off go build -mod=mod -o /tmp/create-fself-bin .
           /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
@@ -76,14 +78,14 @@ jobs:
           chmod +x "$PKG_BIN"
           echo "PKG_BIN=$PKG_BIN" >> "$GITHUB_ENV"
 
-      - name: Compile & fake-sign eboot.bin (no URLs)
+      - name: Compile & fake-sign eboot.bin (60 FPS, no URLs)
         run: |
           set -euo pipefail
           mkdir -p pkg_src/sce_sys dist build_elf
           test -f src/main.cpp
 
           clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -fno-exceptions -fno-rtti \
-            -fPIC -O2 -Isrc -c src/main.cpp -o build_elf/main.o
+            -fPIC -O3 -Isrc -c src/main.cpp -o build_elf/main.o
 
           ld.lld -m elf_x86_64_fbsd -shared build_elf/main.o -o build_elf/eboot.elf
 
@@ -102,7 +104,7 @@ jobs:
           set -euo pipefail
           "$PKG_BIN" sfo_new pkg_src/sce_sys/param.sfo
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-B7WUPPERTAL00001"
+          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-EAVE340000000001"
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "$APP_TITLE"
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo APP_VER --type Utf8 --maxsize 8 --value "01.00"
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value "01.00"
@@ -126,7 +128,7 @@ jobs:
           python3 - <<'PY'
           import os, xml.etree.ElementTree as ET
           title_id = os.environ["TITLE_ID"]
-          content_id = f"IV0000-{title_id}_00-B7WUPPERTAL00001"
+          content_id = f"IV0000-{title_id}_00-EAVE340000000001"
           pkg = ET.Element("psproject", fmt="gp4", version="1000")
           vol = ET.SubElement(pkg, "volume")
           ET.SubElement(vol, "volume_type").text = "pkg_ps4_app"
@@ -161,14 +163,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create unsigned iOS WKWebView app
+      - name: Create unsigned iOS WKWebView app (eave34.com)
         env:
           APP_TITLE: ${{ inputs.app_title }}
           BUNDLE_ID: ${{ inputs.ios_bundle_id }}
           TARGET_URL: ${{ inputs.target_url }}
         run: |
           set -euo pipefail
-          mkdir -p ios_src build_ios/Payload/B7Wrapper.app dist_ipa
+          mkdir -p ios_src build_ios/Payload/Eave34.app dist_ipa
 
           cat > ios_src/AppDelegate.swift <<'SWIFT'
           import UIKit
@@ -188,6 +190,7 @@ jobs:
                   config.allowsInlineMediaPlayback = true
                   let webView = WKWebView(frame: vc.view.bounds, configuration: config)
                   webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  webView.scrollView.contentInsetAdjustmentBehavior = .never
                   vc.view.addSubview(webView)
                   if let url = URL(string: "__TARGET_URL__") {
                       webView.load(URLRequest(url: url))
@@ -207,7 +210,7 @@ jobs:
           open(p, "w", encoding="utf-8").write(s.replace("__TARGET_URL__", os.environ["TARGET_URL"]))
           PY
 
-          cat > build_ios/Payload/B7Wrapper.app/Info.plist <<EOF
+          cat > build_ios/Payload/Eave34.app/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -223,11 +226,14 @@ jobs:
             <key>CFBundleShortVersionString</key>
             <string>1.0</string>
             <key>CFBundleExecutable</key>
-            <string>B7Wrapper</string>
+            <string>Eave34</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
+            <key>UIRequiresFullScreen</key>
+            <true/>
             <key>UISupportedInterfaceOrientations</key>
             <array>
+              <string>UIInterfaceOrientationPortrait</string>
               <string>UIInterfaceOrientationLandscapeLeft</string>
               <string>UIInterfaceOrientationLandscapeRight</string>
             </array>
@@ -240,14 +246,15 @@ jobs:
           set -euo pipefail
           xcrun -sdk iphoneos swiftc \
             -target arm64-apple-ios15.0 \
+            -O \
             -parse-as-library \
             ios_src/AppDelegate.swift \
-            -o build_ios/Payload/B7Wrapper.app/B7Wrapper
+            -o build_ios/Payload/Eave34.app/Eave34
 
-          [ -f sce_sys/icon0.png ] && cp sce_sys/icon0.png build_ios/Payload/B7Wrapper.app/AppIcon60x60.png || true
+          [ -f sce_sys/icon0.png ] && cp sce_sys/icon0.png build_ios/Payload/Eave34.app/AppIcon60x60.png || true
 
           cd build_ios
-          zip -qry ../dist_ipa/B7-Wuppertal-unsigned.ipa Payload
+          zip -qry ../dist_ipa/Eave34-unsigned.ipa Payload
           ls -lh ../dist_ipa/*.ipa
 
       - name: Upload iOS IPA artifact
@@ -256,9 +263,69 @@ jobs:
           name: ios-ipa-unsigned
           path: dist_ipa/*.ipa
 
-  release-both:
-    needs: [build-pkg, build-ios-ipa]
-    if: always() && (needs.build-pkg.result == 'success' || needs.build-ios-ipa.result == 'success')
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      TARGET_URL: ${{ inputs.target_url }}
+      APP_TITLE: ${{ inputs.app_title }}
+    shell: pwsh
+    run: |
+      $ErrorActionPreference = "Stop"
+      New-Item -ItemType Directory -Force -Path dist_win | Out-Null
+      $code = @"
+      using System;
+      using System.Diagnostics;
+      using System.Drawing;
+      using System.Windows.Forms;
+
+      namespace Eave34Win {
+          static class Program {
+              [STAThread]
+              static void Main() {
+                  Application.EnableVisualStyles();
+                  Application.SetCompatibleTextRenderingDefault(false);
+                  var form = new Form {
+                      Text = "$env:APP_TITLE",
+                      WindowState = FormWindowState.Maximized,
+                      StartPosition = FormStartPosition.CenterScreen,
+                      BackColor = Color.FromArgb(7, 10, 18)
+                  };
+                  var status = new Label {
+                      Text = "Opening $env:TARGET_URL ...",
+                      ForeColor = Color.Cyan,
+                      Font = new Font("Segoe UI", 16, FontStyle.Bold),
+                      AutoSize = true,
+                      Location = new Point(32, 32)
+                  };
+                  form.Controls.Add(status);
+                  form.Shown += (s, e) => {
+                      try {
+                          Process.Start(new ProcessStartInfo {
+                              FileName = "$env:TARGET_URL",
+                              UseShellExecute = true
+                          });
+                      } catch {}
+                  };
+                  Application.Run(form);
+              }
+          }
+      }
+      "@
+      Set-Content -Path dist_win\Eave34.cs -Value $code
+      $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+      & $csc /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:dist_win\Eave34.exe dist_win\Eave34.cs
+      Compress-Archive -Path dist_win\Eave34.exe -DestinationPath dist_win\Eave34-windows.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: dist_win\Eave34-windows.zip
+
+  release-all:
+    needs: [build-pkg, build-ios-ipa, build-windows]
+    if: always() && (needs.build-pkg.result == 'success' || needs.build-ios-ipa.result == 'success' || needs.build-windows.result == 'success')
     runs-on: ubuntu-22.04
     steps:
       - name: Download PKG artifact
@@ -275,15 +342,20 @@ jobs:
           name: ios-ipa-unsigned
           path: release_assets
 
-      - name: List assets
-        run: ls -lh release_assets/
+      - name: Download Windows artifact
+        if: needs.build-windows.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-app
+          path: release_assets
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: B7 Wuppertal Release (Build ${{ github.run_number }})
+          tag_name: eave34-build-${{ github.run_number }}
+          name: Eave34 Release (Build ${{ github.run_number }})
           body: |
-            - PS4: Install `.pkg` via GoldHEN Package Installer.
-            - iOS: Sign & install `B7-Wuppertal-unsigned.ipa` with ESign, Feather, or AltStore/SideStore.
+            - PS4: Install `.pkg` via GoldHEN Package Installer (60 FPS framebuffer, no browser).
+            - iOS: Sign & install `Eave34-unsigned.ipa` (`eave34.com`).
+            - Windows: Extract `Eave34-windows.zip` and run `Eave34.exe`.
           files: release_assets/*
