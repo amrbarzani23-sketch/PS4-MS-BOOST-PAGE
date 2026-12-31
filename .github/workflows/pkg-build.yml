@@ -1,4 +1,4 @@
-name: Build Eave34 PS4 PKG & iOS IPA
+name: Build Eave34 PS4 PKG
 
 permissions:
   contents: write
@@ -14,14 +14,6 @@ on:
         description: "App Title"
         required: true
         default: "Eave34"
-      target_url:
-        description: "Target Web URL"
-        required: true
-        default: "https://eave34.com"
-      ios_bundle_id:
-        description: "iOS Bundle ID"
-        required: true
-        default: "com.eave34.app"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -50,11 +42,13 @@ jobs:
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
 
           python3 - <<'PY'
-          import pathlib
+          import pathlib, re
           mod = pathlib.Path("/tmp/create-fself/cmd/create-fself/go.mod")
-          lines = mod.read_text(encoding="utf-8").splitlines()
-          kept = [ln for ln in lines if "replace" not in ln and "../" not in ln and "..\\" not in ln]
-          mod.write_text("\n".join(kept) + "\n", encoding="utf-8")
+          text = mod.read_text(encoding="utf-8")
+          text = re.sub(r"(?m)^replace\s*\(.*?^\)", "", text, flags=re.DOTALL)
+          text = re.sub(r"(?m)^replace\s+.*$", "", text)
+          lines = [ln for ln in text.splitlines() if ln.strip() != ")"]
+          mod.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
           PY
 
           cd /tmp/create-fself/cmd/create-fself
@@ -151,158 +145,10 @@ jobs:
           name: ps4-pkg-${{ inputs.title_id }}
           path: dist/*.pkg
 
-  build-ios-ipa:
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Build fast unsigned iOS desktop-framed IPA (ZIP)
-        env:
-          APP_TITLE: ${{ inputs.app_title }}
-          BUNDLE_ID: ${{ inputs.ios_bundle_id }}
-          TARGET_URL: ${{ inputs.target_url }}
-        run: |
-          set -euo pipefail
-          mkdir -p ios_src build_ios/Payload/Eave34.app dist_ipa
-
-          cat > ios_src/AppDelegate.swift <<'SWIFT'
-          import UIKit
-          import WebKit
-
-          @main
-          class AppDelegate: UIResponder, UIApplicationDelegate {
-              var window: UIWindow?
-
-              func application(
-                  _ application: UIApplication,
-                  didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-              ) -> Bool {
-                  let win = UIWindow(frame: UIScreen.main.bounds)
-                  win.backgroundColor = UIColor(red: 0.04, green: 0.06, blue: 0.10, alpha: 1.0)
-
-                  let vc = UIViewController()
-                  vc.view.backgroundColor = win.backgroundColor
-
-                  let config = WKWebViewConfiguration()
-                  config.allowsInlineMediaPlayback = true
-                  config.mediaTypesRequiringUserActionForPlayback = []
-
-                  let webView = WKWebView(frame: .zero, configuration: config)
-                  webView.translatesAutoresizingMaskIntoConstraints = false
-                  webView.scrollView.contentInsetAdjustmentBehavior = .never
-                  webView.isOpaque = false
-                  webView.backgroundColor = win.backgroundColor
-                  webView.customUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-                  vc.view.addSubview(webView)
-                  NSLayoutConstraint.activate([
-                      webView.topAnchor.constraint(equalTo: vc.view.topAnchor),
-                      webView.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
-                      webView.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
-                      webView.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor)
-                  ])
-
-                  if let url = URL(string: "__TARGET_URL__") {
-                      let req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
-                      webView.load(req)
-                  }
-
-                  win.rootViewController = vc
-                  win.makeKeyAndVisible()
-                  self.window = win
-                  return true
-              }
-          }
-          SWIFT
-
-          python3 - <<'PY'
-          import os
-          p = "ios_src/AppDelegate.swift"
-          open(p, "w", encoding="utf-8").write(open(p, encoding="utf-8").read().replace("__TARGET_URL__", os.environ["TARGET_URL"]))
-          PY
-
-          cat > build_ios/Payload/Eave34.app/Info.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key>
-            <string>${APP_TITLE}</string>
-            <key>CFBundleDisplayName</key>
-            <string>${APP_TITLE}</string>
-            <key>CFBundleIdentifier</key>
-            <string>${BUNDLE_ID}</string>
-            <key>CFBundleVersion</key>
-            <string>1.0</string>
-            <key>CFBundleShortVersionString</key>
-            <string>1.0</string>
-            <key>CFBundleExecutable</key>
-            <string>Eave34</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-            <key>MinimumOSVersion</key>
-            <string>15.0</string>
-            <key>UIRequiresFullScreen</key>
-            <true/>
-            <key>UISupportedInterfaceOrientations</key>
-            <array>
-              <string>UIInterfaceOrientationPortrait</string>
-              <string>UIInterfaceOrientationLandscapeLeft</string>
-              <string>UIInterfaceOrientationLandscapeRight</string>
-            </array>
-          </dict>
-          </plist>
-          EOF
-
-          xcrun -sdk iphoneos swiftc \
-            -target arm64-apple-ios15.0 \
-            -O \
-            -parse-as-library \
-            -framework UIKit \
-            -framework WebKit \
-            ios_src/AppDelegate.swift \
-            -o build_ios/Payload/Eave34.app/Eave34
-
-          [ -f sce_sys/icon0.png ] && cp sce_sys/icon0.png build_ios/Payload/Eave34.app/AppIcon60x60.png || true
-
-          (cd build_ios && zip -1 -qry ../dist_ipa/Eave34-unsigned.ipa Payload)
-          ls -lh dist_ipa/*.ipa
-
-      - name: Upload iOS IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-ipa-unsigned
-          path: dist_ipa/*.ipa
-
-  release-both:
-    needs: [build-pkg, build-ios-ipa]
-    if: always() && (needs.build-pkg.result == 'success' || needs.build-ios-ipa.result == 'success')
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Download PKG artifact
-        if: needs.build-pkg.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: ps4-pkg-${{ inputs.title_id }}
-          path: release_assets
-
-      - name: Download IPA artifact
-        if: needs.build-ios-ipa.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: ios-ipa-unsigned
-          path: release_assets
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: eave34-build-${{ github.run_number }}
-          name: Eave34 Release (Build ${{ github.run_number }})
-          body: |
-            - PS4: Install `.pkg` via GoldHEN Package Installer (60 FPS framebuffer, no browser).
-            - iOS: Unzip or sign `Eave34-unsigned.ipa` (`eave34.com`, Windows desktop user-agent).
-          files: release_assets/*
+          tag_name: eave34-pkg-${{ github.run_number }}
+          name: Eave34 PS4 PKG Build ${{ github.run_number }}
+          body: Install with GoldHEN Debug Settings -> Game -> Package Installer.
+          files: dist/*.pkg
