@@ -31,29 +31,46 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld curl unzip python3 ca-certificates file
+          sudo apt-get install -y -qq clang lld curl unzip python3 golang-go ca-certificates file jq
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
 
-      - name: Download prebuilt create-fself (no Go needed)
+      - name: Get create-fself (API asset first, Go workspace fallback)
         run: |
           set -euo pipefail
-          rm -f /tmp/create-fself-bin
-          curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/OpenOrbis-PS4-Toolchain-Linux.tar.gz -o /tmp/oo-toolchain.tar.gz || true
-          if [ -f /tmp/oo-toolchain.tar.gz ] && [ -s /tmp/oo-toolchain.tar.gz ]; then
-            mkdir -p /tmp/oo_bin
-            tar -xzf /tmp/oo-toolchain.tar.gz -C /tmp/oo_bin
-            FOUND=$(find /tmp/oo_bin -type f -name "create-fself" | head -n 1 || true)
+          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/oo_work /tmp/fself_dl
+          mkdir -p /tmp/fself_dl
+
+          ASSET_URL=$(curl -fsSL https://api.github.com/repos/OpenOrbis/create-fself/releases \
+            | jq -r '.[].assets[].browser_download_url' \
+            | grep -iE 'linux|amd64|x86_64|tar\.gz|zip' | head -n 1 || true)
+
+          if [ -n "$ASSET_URL" ]; then
+            curl -fsSL "$ASSET_URL" -o /tmp/fself_dl/asset
+            case "$ASSET_URL" in
+              *.tar.gz|*.tgz) tar -xzf /tmp/fself_dl/asset -C /tmp/fself_dl ;;
+              *.zip) unzip -qo /tmp/fself_dl/asset -d /tmp/fself_dl ;;
+              *) cp /tmp/fself_dl/asset /tmp/fself_dl/create-fself ;;
+            esac
+            FOUND=$(find /tmp/fself_dl -type f -name '*fself*' ! -name 'asset' | head -n 1 || true)
             if [ -n "$FOUND" ]; then
               cp "$FOUND" /tmp/create-fself-bin
               chmod +x /tmp/create-fself-bin
+              if file /tmp/create-fself-bin | grep -qiE "ELF|executable"; then
+                /tmp/create-fself-bin -h || true
+                exit 0
+              fi
             fi
           fi
-          if [ ! -x /tmp/create-fself-bin ]; then
-            curl -fsSL https://github.com/OpenOrbis/create-fself/releases/download/v1.0.2/create-fself-linux -o /tmp/create-fself-bin
-            chmod +x /tmp/create-fself-bin
-          fi
-          file /tmp/create-fself-bin
+
+          rm -f /tmp/create-fself-bin
+          git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+          mkdir -p /tmp/oo_work
+          cd /tmp/oo_work
+          go work init
+          find /tmp/create-fself -name "go.mod" -exec dirname {} \; | sort -u | xargs -r go work use
+          cd /tmp/create-fself/cmd/create-fself
+          GOWORK=/tmp/oo_work/go.work go build -o /tmp/create-fself-bin .
           /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
