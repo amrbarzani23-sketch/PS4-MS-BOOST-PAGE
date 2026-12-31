@@ -42,7 +42,7 @@ jobs:
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
 
           python3 - <<'PY'
-          import pathlib, shutil, re
+          import pathlib, re
 
           src = pathlib.Path("/tmp/create-fself")
           dst = pathlib.Path("/tmp/fself_flat")
@@ -90,20 +90,24 @@ jobs:
           set -euo pipefail
           mkdir -p pkg_src/sce_sys dist build_elf src
 
-          if [ ! -f src/main.cpp ]; then
-            cat > src/main.cpp <<'EOF'
-            #include <stdint.h>
-            extern "C" int _start(void) {
-              constexpr uint32_t width = 1920, height = 1080;
-              volatile uint32_t frame = 0;
-              for (;;) {
-                frame = (frame + 1) & 0xFFFFFFu;
-                (void)width;
-                (void)height;
-              }
-            }
-            EOF
-          fi
+          python3 - <<'PY'
+          import pathlib
+          main_cpp = pathlib.Path("src/main.cpp")
+          if not main_cpp.exists():
+              main_cpp.write_text(
+                  '#include <stdint.h>\n'
+                  'extern "C" int _start(void) {\n'
+                  '  constexpr uint32_t width = 1920, height = 1080;\n'
+                  '  volatile uint32_t frame = 0;\n'
+                  '  for (;;) {\n'
+                  '    frame = (frame + 1) & 0xFFFFFFu;\n'
+                  '    (void)width;\n'
+                  '    (void)height;\n'
+                  '  }\n'
+                  '}\n',
+                  encoding="utf-8",
+              )
+          PY
 
           clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -fno-exceptions -fno-rtti \
             -march=btver2 -mtune=btver2 -O3 -flto -fPIC -Isrc \
@@ -183,3 +187,4 @@ jobs:
           name: Rave34 PS4 PKG Build ${{ github.run_number }}
           body: Install with GoldHEN Debug Settings -> Game -> Package Installer.
           files: dist/*.pkg
+
