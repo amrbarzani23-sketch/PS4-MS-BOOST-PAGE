@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y clang lld curl unzip python3 golang-go ca-certificates
+          sudo apt-get install -y clang lld curl unzip python3 golang-go ca-certificates file
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y
 
@@ -47,11 +47,12 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf /tmp/create-fself /tmp/create-fself-bin
-          mkdir -p /tmp/fself_dl
           if curl -fsSL https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself-linux -o /tmp/create-fself-bin 2>/dev/null || \
              curl -fsSL https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself -o /tmp/create-fself-bin 2>/dev/null; then
             chmod +x /tmp/create-fself-bin
-            file /tmp/create-fself-bin | grep -qiE "ELF|executable" && exit 0 || true
+            if file /tmp/create-fself-bin | grep -qiE "ELF|executable"; then
+              exit 0
+            fi
           fi
 
           rm -f /tmp/create-fself-bin
@@ -163,7 +164,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create unsigned iOS WKWebView app (eave34.com)
+      - name: Build unsigned iOS app bundle & IPA
         env:
           APP_TITLE: ${{ inputs.app_title }}
           BUNDLE_ID: ${{ inputs.ios_bundle_id }}
@@ -229,6 +230,8 @@ jobs:
             <string>Eave34</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
+            <key>MinimumOSVersion</key>
+            <string>15.0</string>
             <key>UIRequiresFullScreen</key>
             <true/>
             <key>UISupportedInterfaceOrientations</key>
@@ -241,21 +244,22 @@ jobs:
           </plist>
           EOF
 
-      - name: Compile Swift binary & zip unsigned .ipa
-        run: |
-          set -euo pipefail
           xcrun -sdk iphoneos swiftc \
             -target arm64-apple-ios15.0 \
             -O \
             -parse-as-library \
+            -framework UIKit \
+            -framework WebKit \
             ios_src/AppDelegate.swift \
             -o build_ios/Payload/Eave34.app/Eave34
 
+          # Ad-hoc/unsigned Mach-O linker header state (no Apple Developer cert)
+          codesign --force --sign - --timestamp=none build_ios/Payload/Eave34.app/Eave34 || true
           [ -f sce_sys/icon0.png ] && cp sce_sys/icon0.png build_ios/Payload/Eave34.app/AppIcon60x60.png || true
 
-          cd build_ios
-          zip -qry ../dist_ipa/Eave34-unsigned.ipa Payload
-          ls -lh ../dist_ipa/*.ipa
+          # Standard IPA package format (Payload/ archive)
+          ditto -c -k --sequesterRsrc --keepParent build_ios/Payload dist_ipa/Eave34-unsigned.ipa
+          ls -lh dist_ipa/*.ipa
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v4
@@ -266,56 +270,61 @@ jobs:
   build-windows:
     runs-on: windows-latest
     timeout-minutes: 15
-    env:
-      TARGET_URL: ${{ inputs.target_url }}
-      APP_TITLE: ${{ inputs.app_title }}
-    shell: pwsh
-    run: |
-      $ErrorActionPreference = "Stop"
-      New-Item -ItemType Directory -Force -Path dist_win | Out-Null
-      $code = @"
-      using System;
-      using System.Diagnostics;
-      using System.Drawing;
-      using System.Windows.Forms;
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      namespace Eave34Win {
-          static class Program {
-              [STAThread]
-              static void Main() {
-                  Application.EnableVisualStyles();
-                  Application.SetCompatibleTextRenderingDefault(false);
-                  var form = new Form {
-                      Text = "$env:APP_TITLE",
-                      WindowState = FormWindowState.Maximized,
-                      StartPosition = FormStartPosition.CenterScreen,
-                      BackColor = Color.FromArgb(7, 10, 18)
-                  };
-                  var status = new Label {
-                      Text = "Opening $env:TARGET_URL ...",
-                      ForeColor = Color.Cyan,
-                      Font = new Font("Segoe UI", 16, FontStyle.Bold),
-                      AutoSize = true,
-                      Location = new Point(32, 32)
-                  };
-                  form.Controls.Add(status);
-                  form.Shown += (s, e) => {
-                      try {
-                          Process.Start(new ProcessStartInfo {
-                              FileName = "$env:TARGET_URL",
-                              UseShellExecute = true
-                          });
-                      } catch {}
-                  };
-                  Application.Run(form);
+      - name: Build Windows app
+        shell: pwsh
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+          APP_TITLE: ${{ inputs.app_title }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist_win | Out-Null
+          $code = @"
+          using System;
+          using System.Diagnostics;
+          using System.Drawing;
+          using System.Windows.Forms;
+
+          namespace Eave34Win {
+              static class Program {
+                  [STAThread]
+                  static void Main() {
+                      Application.EnableVisualStyles();
+                      Application.SetCompatibleTextRenderingDefault(false);
+                      var form = new Form {
+                          Text = "$env:APP_TITLE",
+                          WindowState = FormWindowState.Maximized,
+                          StartPosition = FormStartPosition.CenterScreen,
+                          BackColor = Color.FromArgb(7, 10, 18)
+                      };
+                      var status = new Label {
+                          Text = "Opening $env:TARGET_URL ...",
+                          ForeColor = Color.Cyan,
+                          Font = new Font("Segoe UI", 16, FontStyle.Bold),
+                          AutoSize = true,
+                          Location = new Point(32, 32)
+                      };
+                      form.Controls.Add(status);
+                      form.Shown += (s, e) => {
+                          try {
+                              Process.Start(new ProcessStartInfo {
+                                  FileName = "$env:TARGET_URL",
+                                  UseShellExecute = true
+                              });
+                          } catch {}
+                      };
+                      Application.Run(form);
+                  }
               }
           }
-      }
-      "@
-      Set-Content -Path dist_win\Eave34.cs -Value $code
-      $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-      & $csc /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:dist_win\Eave34.exe dist_win\Eave34.cs
-      Compress-Archive -Path dist_win\Eave34.exe -DestinationPath dist_win\Eave34-windows.zip -Force
+          "@
+          Set-Content -Path dist_win\Eave34.cs -Value $code
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:dist_win\Eave34.exe dist_win\Eave34.cs
+          Compress-Archive -Path dist_win\Eave34.exe -DestinationPath dist_win\Eave34-windows.zip -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -356,6 +365,6 @@ jobs:
           name: Eave34 Release (Build ${{ github.run_number }})
           body: |
             - PS4: Install `.pkg` via GoldHEN Package Installer (60 FPS framebuffer, no browser).
-            - iOS: Sign & install `Eave34-unsigned.ipa` (`eave34.com`).
+            - iOS: Sign & install `Eave34-unsigned.ipa` (`eave34.com`) with ESign, Feather, or AltStore/SideStore.
             - Windows: Extract `Eave34-windows.zip` and run `Eave34.exe`.
           files: release_assets/*
