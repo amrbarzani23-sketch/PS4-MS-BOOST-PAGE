@@ -1,4 +1,4 @@
-name: Build Eave34 PS4 PKG
+name: Build Rave34 PS4 PKG
 
 permissions:
   contents: write
@@ -9,11 +9,11 @@ on:
       title_id:
         description: "Title ID (9 chars)"
         required: true
-        default: "EV3400001"
+        default: "RV3400001"
       app_title:
         description: "App Title"
         required: true
-        default: "Eave34"
+        default: "Rave34"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -44,10 +44,13 @@ jobs:
           python3 - <<'PY'
           import pathlib, re
           mod = pathlib.Path("/tmp/create-fself/cmd/create-fself/go.mod")
-          text = mod.read_text(encoding="utf-8")
-          text = re.sub(r"(?m)^replace\s*\(.*?^\)", "", text, flags=re.DOTALL)
-          text = re.sub(r"(?m)^replace\s+.*$", "", text)
-          lines = [ln for ln in text.splitlines() if ln.strip() != ")"]
+          text = mod.read_text(encoding="utf-8").replace("\r\n", "\n")
+          # Remove any block directive (replace (...), require (...), etc.) cleanly
+          text = re.sub(r"(?ms)^[a-z]+\s*\(\s*\n.*?\n\)\s*\n?", "", text)
+          # Remove single-line replace directives
+          text = re.sub(r"(?m)^replace\s+.*\n?", "", text)
+          # Drop any orphan parentheses
+          lines = [ln for ln in text.splitlines() if ln.strip() not in ("(", ")")]
           mod.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
           PY
 
@@ -93,7 +96,7 @@ jobs:
           set -euo pipefail
           "$PKG_BIN" sfo_new pkg_src/sce_sys/param.sfo
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
-          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-EAVE340000000001"
+          "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-RAVE340000000001"
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "$APP_TITLE"
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo APP_VER --type Utf8 --maxsize 8 --value "01.00"
           "$PKG_BIN" sfo_setentry pkg_src/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value "01.00"
@@ -117,7 +120,7 @@ jobs:
           python3 - <<'PY'
           import os, xml.etree.ElementTree as ET
           title_id = os.environ["TITLE_ID"]
-          content_id = f"IV0000-{title_id}_00-EAVE340000000001"
+          content_id = f"IV0000-{title_id}_00-RAVE340000000001"
           pkg = ET.Element("psproject", fmt="gp4", version="1000")
           vol = ET.SubElement(pkg, "volume")
           ET.SubElement(vol, "volume_type").text = "pkg_ps4_app"
@@ -148,7 +151,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: eave34-pkg-${{ github.run_number }}
-          name: Eave34 PS4 PKG Build ${{ github.run_number }}
+          tag_name: rave34-pkg-${{ github.run_number }}
+          name: Rave34 PS4 PKG Build ${{ github.run_number }}
           body: Install with GoldHEN Debug Settings -> Game -> Package Installer.
           files: dist/*.pkg
