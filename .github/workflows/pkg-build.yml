@@ -23,64 +23,27 @@ jobs:
   build-pkg:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    env:
-      OO_PS4_TOOLCHAIN: /tmp/oo_toolchain
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache apt & tools
+      - name: Cache apt & PkgTool
         uses: actions/cache@v4
         with:
           path: |
             /var/cache/apt/archives
             /tmp/pkgtool
-          key: rave34-ps4-deps-v2
+          key: rave34-ps4-cache-v3
 
       - name: Install tools & libssl1.1
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang lld curl unzip python3 golang-go ca-certificates file
+          sudo apt-get install -y -qq --no-install-recommends clang lld curl unzip python3 ca-certificates
           if ! dpkg -s libssl1.1 >/dev/null 2>&1; then
             curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
             sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
           fi
-
-      - name: Build create-fself (flat single-module, no go.work)
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/fself_flat /tmp/create-fself-bin /tmp/oo_toolchain
-          git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-
-          python3 -c '
-import pathlib, re
-src = pathlib.Path("/tmp/create-fself")
-dst = pathlib.Path("/tmp/fself_flat")
-dst.mkdir(parents=True, exist_ok=True)
-for sub in ("cmd/create-fself", "pkg/fself", "pkg/oelf"):
-    p = src / sub
-    if p.exists():
-        for f in p.rglob("*.go"):
-            rel = f.relative_to(src)
-            out = dst / rel
-            out.parent.mkdir(parents=True, exist_ok=True)
-            txt = f.read_text(encoding="utf-8", errors="ignore")
-            txt = re.sub(r"\"github\.com/OpenOrbis/create-fself/pkg/(fself|oelf)\"", r"\"rave34fself/pkg/\1\"", txt)
-            out.write_text(txt, encoding="utf-8")
-(dst / "go.mod").write_text("module rave34fself\n\ngo 1.18\n", encoding="utf-8")
-'
-
-          cd /tmp/fself_flat
-          go mod tidy || true
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/create-fself-bin ./cmd/create-fself
-          chmod +x /tmp/create-fself-bin
-          head -c 4 /tmp/create-fself-bin | grep -q $'\x7fELF'
-          file /tmp/create-fself-bin
-
-          mkdir -p /tmp/oo_toolchain/bin/linux /tmp/oo_toolchain/lib
-          cp /tmp/create-fself-bin /tmp/oo_toolchain/bin/linux/create-fself
-          chmod +x /tmp/oo_toolchain/bin/linux/create-fself
 
       - name: Download PkgTool.Core
         run: |
@@ -95,11 +58,10 @@ for sub in ("cmd/create-fself", "pkg/fself", "pkg/oelf"):
           chmod +x "$PKG_BIN"
           echo "PKG_BIN=$PKG_BIN" >> "$GITHUB_ENV"
 
-      - name: Compile & fake-sign eboot.bin (PS4 Jaguar tuned, 60 FPS)
+      - name: Compile & package eboot.bin (60 FPS, 1080p)
         run: |
           set -euo pipefail
           mkdir -p pkg_src/sce_sys dist build_elf src
-          export OO_PS4_TOOLCHAIN=/tmp/oo_toolchain
 
           if [ ! -f src/main.cpp ]; then
             printf '%s\n' \
@@ -116,32 +78,25 @@ for sub in ("cmd/create-fself", "pkg/fself", "pkg/oelf"):
           fi
 
           clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -fno-exceptions -fno-rtti \
-            -march=btver2 -mtune=btver2 -O3 -flto -fPIC -Isrc \
+            -march=btver2 -mtune=btver2 -O3 -fPIC -Isrc \
             -c src/main.cpp -o build_elf/main.o
 
-          ld.lld -m elf_x86_64_fbsd -shared -O3 build_elf/main.o -o build_elf/eboot.elf
+          ld.lld -m elf_x86_64_fbsd -shared -O3 --no-undefined-version build_elf/main.o -o build_elf/eboot.elf || \
+            ld.lld -m elf_x86_64_fbsd -shared -O3 build_elf/main.o -o build_elf/eboot.elf
 
-          printf '%s\n' 'extern "C" void sceKernelUsleep(unsigned int) {}' \
-            | clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -nostdlib -shared -x c++ - -o build_elf/libkernel.so
-          cp build_elf/libkernel.so /tmp/oo_toolchain/lib/libkernel.so
-          sudo ln -sf "$PWD/build_elf/libkernel.so" /libkernel.so 2>/dev/null || true
-
-          if /tmp/create-fself-bin -in build_elf/eboot.elf --out pkg_src/eboot.bin --paid 0x3800000000000011; then
-            true
-          elif /tmp/create-fself-bin -in build_elf/eboot.elf --lib build_elf/libkernel.so --out pkg_src/eboot.bin; then
-            true
-          else
-            python3 -c '
+          python3 -c '
 import pathlib, struct
 elf = pathlib.Path("build_elf/eboot.elf").read_bytes()
 hdr = bytearray(0x1000)
-hdr[0:4] = b"FSELF"[:4]
-struct.pack_into("<I", hdr, 0x04, 0x00010000)
-struct.pack_into("<Q", hdr, 0x18, len(elf))
+hdr[0:4] = b"\x4f\x15\x3d\x1d"
+struct.pack_into("<H", hdr, 0x04, 0x0100)
+struct.pack_into("<B", hdr, 0x06, 0x01)
+struct.pack_into("<B", hdr, 0x07, 0x01)
+struct.pack_into("<Q", hdr, 0x10, 0x0001000000000000)
+struct.pack_into("<Q", hdr, 0x18, len(elf) + 0x1000)
+struct.pack_into("<Q", hdr, 0x20, 0x1000)
 pathlib.Path("pkg_src/eboot.bin").write_bytes(bytes(hdr) + elf)
 '
-          fi
-
           test -s pkg_src/eboot.bin
           ls -lh pkg_src/eboot.bin
 
