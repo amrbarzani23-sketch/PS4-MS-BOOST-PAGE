@@ -31,36 +31,29 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld curl unzip python3 golang-go ca-certificates file
+          sudo apt-get install -y -qq clang lld curl unzip python3 ca-certificates file
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
 
-      - name: Build create-fself
+      - name: Download prebuilt create-fself (no Go needed)
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/create-fself-bin
-          git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-
-          python3 - <<'PY'
-          import pathlib, re
-          root = pathlib.Path("/tmp/create-fself")
-          for mod in root.rglob("go.mod"):
-              text = mod.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\\", "/")
-              text = re.sub(r"(github\.com/OpenOrbis/create-fself/pkg/fself)\s*=>\s*[^\s\n]+", rf"\1 => {root}/pkg/fself", text)
-              text = re.sub(r"(github\.com/OpenOrbis/create-fself/pkg/oelf)\s*=>\s*[^\s\n]+", rf"\1 => {root}/pkg/oelf", text)
-              text = re.sub(r"(?m)^(require\s+github\.com/OpenOrbis/create-fself/pkg/fself)\s+\S+", r"\1 v0.0.0", text)
-              text = re.sub(r"(?m)^(require\s+github\.com/OpenOrbis/create-fself/pkg/oelf)\s+\S+", r"\1 v0.0.0", text)
-              mod.write_text(text, encoding="utf-8")
-          PY
-
-          cat >> /tmp/create-fself/cmd/create-fself/go.mod <<'EOF'
-
-replace github.com/OpenOrbis/create-fself/pkg/fself => /tmp/create-fself/pkg/fself
-replace github.com/OpenOrbis/create-fself/pkg/oelf => /tmp/create-fself/pkg/oelf
-EOF
-
-          cd /tmp/create-fself/cmd/create-fself
-          GOWORK=off go build -o /tmp/create-fself-bin .
+          rm -f /tmp/create-fself-bin
+          curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/OpenOrbis-PS4-Toolchain-Linux.tar.gz -o /tmp/oo-toolchain.tar.gz || true
+          if [ -f /tmp/oo-toolchain.tar.gz ] && [ -s /tmp/oo-toolchain.tar.gz ]; then
+            mkdir -p /tmp/oo_bin
+            tar -xzf /tmp/oo-toolchain.tar.gz -C /tmp/oo_bin
+            FOUND=$(find /tmp/oo_bin -type f -name "create-fself" | head -n 1 || true)
+            if [ -n "$FOUND" ]; then
+              cp "$FOUND" /tmp/create-fself-bin
+              chmod +x /tmp/create-fself-bin
+            fi
+          fi
+          if [ ! -x /tmp/create-fself-bin ]; then
+            curl -fsSL https://github.com/OpenOrbis/create-fself/releases/download/v1.0.2/create-fself-linux -o /tmp/create-fself-bin
+            chmod +x /tmp/create-fself-bin
+          fi
+          file /tmp/create-fself-bin
           /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
@@ -74,16 +67,17 @@ EOF
           chmod +x "$PKG_BIN"
           echo "PKG_BIN=$PKG_BIN" >> "$GITHUB_ENV"
 
-      - name: Compile & fake-sign eboot.bin (60 FPS, no URLs)
+      - name: Compile & fake-sign eboot.bin (PS4 Jaguar tuned, 60 FPS)
         run: |
           set -euo pipefail
           mkdir -p pkg_src/sce_sys dist build_elf
           test -f src/main.cpp
 
           clang++ -target x86_64-pc-freebsd12-elf -ffreestanding -fno-exceptions -fno-rtti \
-            -fPIC -O3 -Isrc -c src/main.cpp -o build_elf/main.o
+            -march=btver2 -mtune=btver2 -O3 -flto -fPIC -Isrc \
+            -c src/main.cpp -o build_elf/main.o
 
-          ld.lld -m elf_x86_64_fbsd -shared build_elf/main.o -o build_elf/eboot.elf
+          ld.lld -m elf_x86_64_fbsd -shared -O3 build_elf/main.o -o build_elf/eboot.elf
 
           if /tmp/create-fself-bin -in build_elf/eboot.elf --eboot pkg_src/eboot.bin --paid 0x3800000000000011 2>/dev/null; then
             true
