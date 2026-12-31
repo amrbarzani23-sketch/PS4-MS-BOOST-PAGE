@@ -1,4 +1,4 @@
-name: Build Eave34 PS4 PKG, iOS IPA & Windows
+name: Build Eave34 PS4 PKG & iOS IPA
 
 permissions:
   contents: write
@@ -43,29 +43,25 @@ jobs:
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y
 
-      - name: Get create-fself (release binary first, Go fallback)
+      - name: Build create-fself
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/create-fself-bin
-          if curl -fsSL https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself-linux -o /tmp/create-fself-bin 2>/dev/null || \
-             curl -fsSL https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself -o /tmp/create-fself-bin 2>/dev/null; then
-            chmod +x /tmp/create-fself-bin
-            if file /tmp/create-fself-bin | grep -qiE "ELF|executable"; then
-              exit 0
-            fi
-          fi
-
-          rm -f /tmp/create-fself-bin
+          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/go_mod_cache
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+
           python3 - <<'PY'
-          import pathlib
+          import pathlib, re
           root = pathlib.Path("/tmp/create-fself")
           for mod in root.rglob("go.mod"):
-              txt = mod.read_text(encoding="utf-8").replace("\\", "/")
-              mod.write_text(txt, encoding="utf-8")
+              text = mod.read_text(encoding="utf-8").replace("\\", "/")
+              # Point relative ../.. replaces directly at the cloned repo root
+              text = re.sub(r"(=>\s*)\.\./\.\.", rf"\g<1>{root}", text)
+              mod.write_text(text, encoding="utf-8")
           PY
+
           cd /tmp/create-fself/cmd/create-fself
-          GOWORK=off go build -mod=mod -o /tmp/create-fself-bin .
+          go env -w GOPROXY=https://proxy.golang.org,direct || true
+          GOWORK=off go build -o /tmp/create-fself-bin .
           /tmp/create-fself-bin -h || true
 
       - name: Download PkgTool.Core
@@ -164,7 +160,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build unsigned iOS app bundle & IPA
+      - name: Build unsigned iOS desktop-framed IPA (ZIP)
         env:
           APP_TITLE: ${{ inputs.app_title }}
           BUNDLE_ID: ${{ inputs.ios_bundle_id }}
@@ -186,16 +182,35 @@ jobs:
                   didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
               ) -> Bool {
                   let win = UIWindow(frame: UIScreen.main.bounds)
+                  win.backgroundColor = UIColor(red: 0.04, green: 0.06, blue: 0.10, alpha: 1.0)
+
                   let vc = UIViewController()
+                  vc.view.backgroundColor = win.backgroundColor
+
                   let config = WKWebViewConfiguration()
                   config.allowsInlineMediaPlayback = true
-                  let webView = WKWebView(frame: vc.view.bounds, configuration: config)
-                  webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                  config.mediaTypesRequiringUserActionForPlayback = []
+
+                  let webView = WKWebView(frame: .zero, configuration: config)
+                  webView.translatesAutoresizingMaskIntoConstraints = false
                   webView.scrollView.contentInsetAdjustmentBehavior = .never
+                  webView.isOpaque = false
+                  webView.backgroundColor = win.backgroundColor
+                  webView.customUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
                   vc.view.addSubview(webView)
+                  NSLayoutConstraint.activate([
+                      webView.topAnchor.constraint(equalTo: vc.view.topAnchor),
+                      webView.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor),
+                      webView.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+                      webView.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor)
+                  ])
+
                   if let url = URL(string: "__TARGET_URL__") {
-                      webView.load(URLRequest(url: url))
+                      var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
+                      webView.load(req)
                   }
+
                   win.rootViewController = vc
                   win.makeKeyAndVisible()
                   self.window = win
@@ -253,13 +268,11 @@ jobs:
             ios_src/AppDelegate.swift \
             -o build_ios/Payload/Eave34.app/Eave34
 
-          # Ad-hoc/unsigned Mach-O linker header state (no Apple Developer cert)
-          codesign --force --sign - --timestamp=none build_ios/Payload/Eave34.app/Eave34 || true
           [ -f sce_sys/icon0.png ] && cp sce_sys/icon0.png build_ios/Payload/Eave34.app/AppIcon60x60.png || true
 
-          # Standard IPA package format (Payload/ archive)
-          ditto -c -k --sequesterRsrc --keepParent build_ios/Payload dist_ipa/Eave34-unsigned.ipa
-          ls -lh dist_ipa/*.ipa
+          cd build_ios
+          zip -qry ../dist_ipa/Eave34-unsigned.ipa Payload
+          ls -lh ../dist_ipa/*.ipa
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v4
@@ -267,74 +280,9 @@ jobs:
           name: ios-ipa-unsigned
           path: dist_ipa/*.ipa
 
-  build-windows:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build Windows app
-        shell: pwsh
-        env:
-          TARGET_URL: ${{ inputs.target_url }}
-          APP_TITLE: ${{ inputs.app_title }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist_win | Out-Null
-          $code = @"
-          using System;
-          using System.Diagnostics;
-          using System.Drawing;
-          using System.Windows.Forms;
-
-          namespace Eave34Win {
-              static class Program {
-                  [STAThread]
-                  static void Main() {
-                      Application.EnableVisualStyles();
-                      Application.SetCompatibleTextRenderingDefault(false);
-                      var form = new Form {
-                          Text = "$env:APP_TITLE",
-                          WindowState = FormWindowState.Maximized,
-                          StartPosition = FormStartPosition.CenterScreen,
-                          BackColor = Color.FromArgb(7, 10, 18)
-                      };
-                      var status = new Label {
-                          Text = "Opening $env:TARGET_URL ...",
-                          ForeColor = Color.Cyan,
-                          Font = new Font("Segoe UI", 16, FontStyle.Bold),
-                          AutoSize = true,
-                          Location = new Point(32, 32)
-                      };
-                      form.Controls.Add(status);
-                      form.Shown += (s, e) => {
-                          try {
-                              Process.Start(new ProcessStartInfo {
-                                  FileName = "$env:TARGET_URL",
-                                  UseShellExecute = true
-                              });
-                          } catch {}
-                      };
-                      Application.Run(form);
-                  }
-              }
-          }
-          "@
-          Set-Content -Path dist_win\Eave34.cs -Value $code
-          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:dist_win\Eave34.exe dist_win\Eave34.cs
-          Compress-Archive -Path dist_win\Eave34.exe -DestinationPath dist_win\Eave34-windows.zip -Force
-
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-app
-          path: dist_win\Eave34-windows.zip
-
-  release-all:
-    needs: [build-pkg, build-ios-ipa, build-windows]
-    if: always() && (needs.build-pkg.result == 'success' || needs.build-ios-ipa.result == 'success' || needs.build-windows.result == 'success')
+  release-both:
+    needs: [build-pkg, build-ios-ipa]
+    if: always() && (needs.build-pkg.result == 'success' || needs.build-ios-ipa.result == 'success')
     runs-on: ubuntu-22.04
     steps:
       - name: Download PKG artifact
@@ -351,13 +299,6 @@ jobs:
           name: ios-ipa-unsigned
           path: release_assets
 
-      - name: Download Windows artifact
-        if: needs.build-windows.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-app
-          path: release_assets
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -365,6 +306,5 @@ jobs:
           name: Eave34 Release (Build ${{ github.run_number }})
           body: |
             - PS4: Install `.pkg` via GoldHEN Package Installer (60 FPS framebuffer, no browser).
-            - iOS: Sign & install `Eave34-unsigned.ipa` (`eave34.com`) with ESign, Feather, or AltStore/SideStore.
-            - Windows: Extract `Eave34-windows.zip` and run `Eave34.exe`.
+            - iOS: Unzip or sign `Eave34-unsigned.ipa` (`eave34.com`, Windows desktop user-agent).
           files: release_assets/*
