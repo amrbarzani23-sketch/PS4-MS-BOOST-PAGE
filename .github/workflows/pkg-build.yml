@@ -35,36 +35,41 @@ jobs:
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
           sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
 
-      - name: Build verified Linux ELF create-fself
+      - name: Build create-fself (flat single-module, no go.work)
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/oo_work
+          rm -rf /tmp/create-fself /tmp/fself_flat /tmp/create-fself-bin
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
 
           python3 - <<'PY'
-          import pathlib, re
-          root = pathlib.Path("/tmp/create-fself")
-          for mod in root.rglob("go.mod"):
-              txt = mod.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\\", "/")
-              txt = re.sub(r"=>\s*\.\./\.\./pkg/fself", f"=> {root}/pkg/fself", txt)
-              txt = re.sub(r"=>\s*\.\./pkg/fself", f"=> {root}/pkg/fself", txt)
-              txt = re.sub(r"=>\s*\.\./\.\./pkg/oelf", f"=> {root}/pkg/oelf", txt)
-              txt = re.sub(r"=>\s*\.\./pkg/oelf", f"=> {root}/pkg/oelf", txt)
-              mod.write_text(txt, encoding="utf-8")
+          import pathlib, shutil, re
+
+          src = pathlib.Path("/tmp/create-fself")
+          dst = pathlib.Path("/tmp/fself_flat")
+          dst.mkdir(parents=True, exist_ok=True)
+
+          for sub in ("cmd/create-fself", "pkg/fself", "pkg/oelf"):
+              p = src / sub
+              if p.exists():
+                  for f in p.rglob("*.go"):
+                      rel = f.relative_to(src)
+                      out = dst / rel
+                      out.parent.mkdir(parents=True, exist_ok=True)
+                      txt = f.read_text(encoding="utf-8", errors="ignore")
+                      txt = re.sub(
+                          r'"github\.com/OpenOrbis/create-fself/pkg/(fself|oelf)"',
+                          r'"rave34fself/pkg/\1"',
+                          txt,
+                      )
+                      out.write_text(txt, encoding="utf-8")
+
+          (dst / "go.mod").write_text("module rave34fself\n\ngo 1.18\n", encoding="utf-8")
           PY
 
-          mkdir -p /tmp/oo_work
-          cd /tmp/oo_work
-          go work init
-          go work use /tmp/create-fself/cmd/create-fself
-          go work use /tmp/create-fself/pkg/fself
-          go work use /tmp/create-fself/pkg/oelf
-
-          cd /tmp/create-fself/cmd/create-fself
-          GOWORK=/tmp/oo_work/go.work CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/create-fself-bin .
+          cd /tmp/fself_flat
+          go mod tidy || true
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/create-fself-bin ./cmd/create-fself
           chmod +x /tmp/create-fself-bin
-
-          # Verify ELF magic bytes (7f 45 4c 46) so Mono/CIL can never run it
           head -c 4 /tmp/create-fself-bin | grep -q $'\x7fELF'
           file /tmp/create-fself-bin
           /tmp/create-fself-bin -h || true
