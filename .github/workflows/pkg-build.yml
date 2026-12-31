@@ -38,29 +38,27 @@ jobs:
       - name: Install tools & libssl1.1
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y clang lld curl unzip python3 golang-go ca-certificates file
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld curl unzip python3 golang-go ca-certificates file
           curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb -o /tmp/libssl1.1.deb
-          sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y
+          sudo dpkg -i /tmp/libssl1.1.deb || sudo apt-get -f install -y -qq
 
       - name: Build create-fself
         run: |
           set -euo pipefail
-          rm -rf /tmp/create-fself /tmp/create-fself-bin /tmp/go_mod_cache
+          rm -rf /tmp/create-fself /tmp/create-fself-bin
           git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
 
           python3 - <<'PY'
-          import pathlib, re
-          root = pathlib.Path("/tmp/create-fself")
-          for mod in root.rglob("go.mod"):
-              text = mod.read_text(encoding="utf-8").replace("\\", "/")
-              # Point relative ../.. replaces directly at the cloned repo root
-              text = re.sub(r"(=>\s*)\.\./\.\.", rf"\g<1>{root}", text)
-              mod.write_text(text, encoding="utf-8")
+          import pathlib
+          mod = pathlib.Path("/tmp/create-fself/cmd/create-fself/go.mod")
+          lines = mod.read_text(encoding="utf-8").splitlines()
+          kept = [ln for ln in lines if "replace" not in ln and "../" not in ln and "..\\" not in ln]
+          mod.write_text("\n".join(kept) + "\n", encoding="utf-8")
           PY
 
           cd /tmp/create-fself/cmd/create-fself
-          go env -w GOPROXY=https://proxy.golang.org,direct || true
+          GOWORK=off go mod tidy
           GOWORK=off go build -o /tmp/create-fself-bin .
           /tmp/create-fself-bin -h || true
 
@@ -69,7 +67,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/pkgtool
           curl -fsSL https://github.com/maxton/LibOrbisPkg/releases/download/v0.2/PkgTool.Core-linux-x64-0.2.231.zip -o /tmp/pkgtool.zip
-          unzip -o /tmp/pkgtool.zip -d /tmp/pkgtool
+          unzip -qo /tmp/pkgtool.zip -d /tmp/pkgtool
           PKG_BIN=$(find /tmp/pkgtool -type f -name "PkgTool.Core" | head -n 1)
           test -n "$PKG_BIN"
           chmod +x "$PKG_BIN"
@@ -155,12 +153,14 @@ jobs:
 
   build-ios-ipa:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - name: Build unsigned iOS desktop-framed IPA (ZIP)
+      - name: Build fast unsigned iOS desktop-framed IPA (ZIP)
         env:
           APP_TITLE: ${{ inputs.app_title }}
           BUNDLE_ID: ${{ inputs.ios_bundle_id }}
@@ -207,7 +207,7 @@ jobs:
                   ])
 
                   if let url = URL(string: "__TARGET_URL__") {
-                      var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
+                      let req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
                       webView.load(req)
                   }
 
@@ -222,8 +222,7 @@ jobs:
           python3 - <<'PY'
           import os
           p = "ios_src/AppDelegate.swift"
-          s = open(p, "r", encoding="utf-8").read()
-          open(p, "w", encoding="utf-8").write(s.replace("__TARGET_URL__", os.environ["TARGET_URL"]))
+          open(p, "w", encoding="utf-8").write(open(p, encoding="utf-8").read().replace("__TARGET_URL__", os.environ["TARGET_URL"]))
           PY
 
           cat > build_ios/Payload/Eave34.app/Info.plist <<EOF
@@ -270,9 +269,8 @@ jobs:
 
           [ -f sce_sys/icon0.png ] && cp sce_sys/icon0.png build_ios/Payload/Eave34.app/AppIcon60x60.png || true
 
-          cd build_ios
-          zip -qry ../dist_ipa/Eave34-unsigned.ipa Payload
-          ls -lh ../dist_ipa/*.ipa
+          (cd build_ios && zip -1 -qry ../dist_ipa/Eave34-unsigned.ipa Payload)
+          ls -lh dist_ipa/*.ipa
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v4
