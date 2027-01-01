@@ -4,6 +4,14 @@
 #include <orbis/UserService.h>
 #include <orbis/Pad.h>
 
+#ifndef SCE_KERNEL_MAIN_DMEM_SIZE
+  #ifdef ORBIS_KERNEL_MAIN_DMEM_SIZE
+    #define SCE_KERNEL_MAIN_DMEM_SIZE ORBIS_KERNEL_MAIN_DMEM_SIZE
+  #else
+    #define SCE_KERNEL_MAIN_DMEM_SIZE (0x100000000ULL)
+  #endif
+#endif
+
 namespace {
 constexpr int kWidth = 1920;
 constexpr int kHeight = 1080;
@@ -52,8 +60,8 @@ int main(void) {
     OrbisVideoOutBufferAttribute attr{};
     sceVideoOutSetBufferAttribute(
         &attr,
-        0x80000000u, // BGRA8888 SRGB fallback when macro name differs
-        0,           // Linear tiling fallback
+        0x80000000u,
+        0,
         0,
         kWidth,
         kHeight,
