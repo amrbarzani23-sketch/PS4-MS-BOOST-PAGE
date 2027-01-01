@@ -65,11 +65,16 @@ jobs:
       - name: Build create-fself and generate eboot.bin
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-          cd /tmp/create-fself
-          go build -o /tmp/create-fself-bin ./cmd/create-fself
-          cd "$GITHUB_WORKSPACE"
+          export GOPATH=/tmp/gopath
+          export GO111MODULE=off
+          SRC_DIR="$GOPATH/src/github.com/OpenOrbis/create-fself"
+          mkdir -p "$(dirname "$SRC_DIR")"
+          git clone --depth 1 https://github.com/OpenOrbis/create-fself.git "$SRC_DIR"
 
+          go build -o /tmp/create-fself-bin github.com/OpenOrbis/create-fself/cmd/create-fself || \
+          (cd "$SRC_DIR" && go build -o /tmp/create-fself-bin .)
+
+          /tmp/create-fself-bin -in build_elf/eboot.elf -out pkg_src/eboot.bin || \
           /tmp/create-fself-bin -in build_elf/eboot.elf -eboot pkg_src/eboot.bin
 
       - name: Package .pkg if PkgTool.Core is available
@@ -80,7 +85,7 @@ jobs:
           set -euo pipefail
           PKG_TOOL=$(command -v PkgTool.Core || find / -name "PkgTool.Core" -type f 2>/dev/null | head -n 1 || true)
           if [ -z "$PKG_TOOL" ]; then
-            echo "PkgTool.Core not found on runner; skipping .pkg pack and uploading eboot.bin + eboot.elf."
+            echo "PkgTool.Core not found on runner; skipping .pkg pack."
             exit 0
           fi
 
@@ -97,13 +102,20 @@ jobs:
           python3 -c 'import os,xml.etree.ElementTree as ET; tid=os.environ["TITLE_ID"]; cid=f"IV0000-{tid}_00-RAVE340000000001"; pkg=ET.Element("psproject",fmt="gp4",version="1000"); vol=ET.SubElement(pkg,"volume"); ET.SubElement(vol,"volume_type").text="pkg_ps4_app"; ET.SubElement(vol,"volume_id").text="PS4VOLUME"; ET.SubElement(vol,"volume_ts").text="2027-01-01 00:00:00"; ET.SubElement(vol,"package",content_id=cid,passcode="00000000000000000000000000000000",storage_type="digital50",app_type="full"); files=ET.SubElement(pkg,"files",img_no="0"); [ET.SubElement(files,"file",targ_path=os.path.relpath(os.path.join(r,fn),"pkg_src").replace("\\","/"),orig_path=os.path.join(r,fn)) for r,_,fns in os.walk("pkg_src") for fn in fns]; rd=ET.SubElement(pkg,"rootdir"); ET.SubElement(rd,"dir",targ_name="sce_sys"); ET.ElementTree(pkg).write("app.gp4",encoding="utf-8",xml_declaration=True)'
           "$PKG_TOOL" pkg_build app.gp4 dist
 
+      - name: Collect release assets
+        run: |
+          set -euo pipefail
+          mkdir -p release_assets
+          cp -f pkg_src/eboot.bin build_elf/eboot.elf release_assets/
+          if compgen -G "dist/*.pkg" > /dev/null; then
+            cp -f dist/*.pkg release_assets/
+          fi
+          ls -lh release_assets/
+
       - name: Publish build outputs to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rave34-pkg-${{ github.run_number }}
           name: Rave34 PS4 PKG Build ${{ github.run_number }}
-          body: Rave34 build outputs. Install dist/*.pkg via GoldHEN if present.
-          files: |
-            dist/*.pkg
-            pkg_src/eboot.bin
-            build_elf/eboot.elf
+          body: Rave34 build outputs. Install .pkg via GoldHEN if present.
+          files: release_assets/*
