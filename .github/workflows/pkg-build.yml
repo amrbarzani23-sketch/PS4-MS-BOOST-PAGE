@@ -27,19 +27,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache OpenOrbis toolchain
+        uses: actions/cache@v4
+        with:
+          path: /tmp/oo
+          key: rave34-openorbis-v1
+
       - name: Install OpenOrbis PS4 Toolchain
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clang lld curl tar python3 ca-certificates
           mkdir -p /tmp/oo
-          curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/OpenOrbis-PS4-Toolchain-Linux.tar.gz \
-            | tar -xz -C /tmp/oo
-          OO_ROOT=$(find /tmp/oo -maxdepth 2 -type d -name "OpenOrbis*" | head -n 1)
-          if [ -z "$OO_ROOT" ]; then OO_ROOT=/tmp/oo; fi
-          echo "OO_PS4_TOOLCHAIN=$OO_ROOT" >> "$GITHUB_ENV"
-          echo "PATH=$OO_ROOT/bin/linux:$PATH" >> "$GITHUB_ENV"
-          ls -la "$OO_ROOT/bin/linux"
+          if [ ! -d /tmp/oo/bin/linux ]; then
+            curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/OpenOrbis-PS4-Toolchain-Linux.tar.gz \
+              | tar -xz -C /tmp/oo
+            OO_ROOT=$(find /tmp/oo -maxdepth 2 -type d -name "OpenOrbis*" | head -n 1)
+            if [ -n "$OO_ROOT" ] && [ "$OO_ROOT" != "/tmp/oo" ]; then
+              cp -rn "$OO_ROOT"/. /tmp/oo/
+            fi
+          fi
+          test -x /tmp/oo/bin/linux/create-fself
+          test -x /tmp/oo/bin/linux/PkgTool.Core
+          echo "OO_PS4_TOOLCHAIN=/tmp/oo" >> "$GITHUB_ENV"
+          echo "PATH=/tmp/oo/bin/linux:$PATH" >> "$GITHUB_ENV"
 
       - name: Compile eboot.bin & build valid fPKG
         env:
@@ -49,21 +60,7 @@ jobs:
           set -euo pipefail
           mkdir -p src pkg_src/sce_sys dist build_elf
 
-          if [ ! -f src/main.cpp ]; then
-            cat <<'CPP' > src/main.cpp
-          #include <stdint.h>
-          int main(void) {
-            constexpr uint32_t width = 1920, height = 1080;
-            volatile uint32_t frame = 0;
-            for (;;) {
-              frame = (frame + 1) & 0xFFFFFFu;
-              (void)width;
-              (void)height;
-            }
-            return 0;
-          }
-          CPP
-          fi
+          test -f src/main.cpp
 
           clang++ -target x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
             -march=btver2 -mtune=btver2 -O3 \
@@ -73,7 +70,7 @@ jobs:
           ld.lld -m elf_x86_64_fbsd -pie --script "$OO_PS4_TOOLCHAIN/link.x" \
             --eh-frame-hdr -o build_elf/eboot.elf \
             "$OO_PS4_TOOLCHAIN/lib/crt1.o" build_elf/main.o \
-            -L"$OO_PS4_TOOLCHAIN/lib" -lc -lkernel -lc++
+            -L"$OO_PS4_TOOLCHAIN/lib" -lc -lkernel -lc++ -lSceVideoOut -lSceUserService -lScePad
 
           "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
             -in build_elf/eboot.elf \
@@ -96,37 +93,37 @@ jobs:
             cp sce_sys/icon0.png pkg_src/sce_sys/icon0.png
           else
             cat <<'PY' > build_elf/make_icon.py
-          import struct, zlib
-          def png(w, h, rgba):
-              def chunk(tag, data):
-                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-              raw = b"".join(b"\x00" + rgba * w for _ in range(h))
-              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-          open("pkg_src/sce_sys/icon0.png", "wb").write(png(512, 512, b"\x0b\x12\x22\xff"))
-          PY
+import struct, zlib
+def png(w, h, rgba):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    raw = b"".join(b"\x00" + rgba * w for _ in range(h))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+open("pkg_src/sce_sys/icon0.png", "wb").write(png(512, 512, b"\x0b\x12\x22\xff"))
+PY
             python3 build_elf/make_icon.py
           fi
 
           cat <<'PY' > build_elf/make_gp4.py
-          import os, xml.etree.ElementTree as ET
-          title_id = os.environ["TITLE_ID"]
-          content_id = f"IV0000-{title_id}_00-RAVE340000000001"
-          pkg = ET.Element("psproject", fmt="gp4", version="1000")
-          vol = ET.SubElement(pkg, "volume")
-          ET.SubElement(vol, "volume_type").text = "pkg_ps4_app"
-          ET.SubElement(vol, "volume_id").text = "PS4VOLUME"
-          ET.SubElement(vol, "volume_ts").text = "2026-12-31 00:00:00"
-          ET.SubElement(vol, "package", content_id=content_id, passcode="00000000000000000000000000000000", storage_type="digital50", app_type="full")
-          files = ET.SubElement(pkg, "files", img_no="0")
-          for root, _, fnames in os.walk("pkg_src"):
-              for fn in fnames:
-                  full = os.path.join(root, fn)
-                  rel = os.path.relpath(full, "pkg_src").replace("\\", "/")
-                  ET.SubElement(files, "file", targ_path=rel, orig_path=full)
-          rootdir = ET.SubElement(pkg, "rootdir")
-          ET.SubElement(rootdir, "dir", targ_name="sce_sys")
-          ET.ElementTree(pkg).write("app.gp4", encoding="utf-8", xml_declaration=True)
-          PY
+import os, xml.etree.ElementTree as ET
+title_id = os.environ["TITLE_ID"]
+content_id = f"IV0000-{title_id}_00-RAVE340000000001"
+pkg = ET.Element("psproject", fmt="gp4", version="1000")
+vol = ET.SubElement(pkg, "volume")
+ET.SubElement(vol, "volume_type").text = "pkg_ps4_app"
+ET.SubElement(vol, "volume_id").text = "PS4VOLUME"
+ET.SubElement(vol, "volume_ts").text = "2026-12-31 00:00:00"
+ET.SubElement(vol, "package", content_id=content_id, passcode="00000000000000000000000000000000", storage_type="digital50", app_type="full")
+files = ET.SubElement(pkg, "files", img_no="0")
+for root, _, fnames in os.walk("pkg_src"):
+    for fn in fnames:
+        full = os.path.join(root, fn)
+        rel = os.path.relpath(full, "pkg_src").replace("\\", "/")
+        ET.SubElement(files, "file", targ_path=rel, orig_path=full)
+rootdir = ET.SubElement(pkg, "rootdir")
+ET.SubElement(rootdir, "dir", targ_name="sce_sys")
+ET.ElementTree(pkg).write("app.gp4", encoding="utf-8", xml_declaration=True)
+PY
           python3 build_elf/make_gp4.py
 
           "$PKG_TOOL" pkg_build app.gp4 dist
