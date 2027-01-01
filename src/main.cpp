@@ -12,6 +12,10 @@
   #endif
 #endif
 
+#ifndef ORBIS_VIDEO_OUT_FLIP_VSYNC
+  #define ORBIS_VIDEO_OUT_FLIP_VSYNC 1
+#endif
+
 namespace {
 constexpr int kWidth = 1920;
 constexpr int kHeight = 1080;
@@ -52,21 +56,12 @@ int main(void) {
 
     void* virtBase = nullptr;
     if (sceKernelMapDirectMemory(&virtBase, totalMem, 0x33, 0, physAddr, kMemAlign) < 0) {
-        sceKernelReleaseDirectMemory(physAddr, totalMem);
         sceVideoOutClose(videoHandle);
         return -1;
     }
 
     OrbisVideoOutBufferAttribute attr{};
-    sceVideoOutSetBufferAttribute(
-        &attr,
-        0x80000000u,
-        0,
-        0,
-        kWidth,
-        kHeight,
-        kWidth
-    );
+    sceVideoOutSetBufferAttribute(&attr, 0x80000000u, 0, 0, kWidth, kHeight, kWidth);
 
     void* buffers[kNumBuffers] = {
         virtBase,
@@ -74,14 +69,9 @@ int main(void) {
     };
 
     if (sceVideoOutRegisterBuffers(videoHandle, 0, buffers, kNumBuffers, &attr) < 0) {
-        sceKernelReleaseDirectMemory(physAddr, totalMem);
         sceVideoOutClose(videoHandle);
         return -1;
     }
-
-    OrbisKernelEqueue flipQueue;
-    sceKernelCreateEqueue(&flipQueue, "rave34_flip");
-    sceVideoOutAddFlipEvent(flipQueue, videoHandle, nullptr);
 
     int currentBuffer = 0;
     int barX = 0;
@@ -90,7 +80,7 @@ int main(void) {
         int move = 4;
         if (padHandle >= 0) {
             OrbisPadData padData{};
-            if (scePadReadState(padHandle, &padData) == 0 && padData.connected) {
+            if (scePadReadState(padHandle, &padData) == 0) {
                 move = 0;
                 if (padData.buttons & 0x0080u) move -= 12;
                 if (padData.buttons & 0x0020u) move += 12;
@@ -116,11 +106,6 @@ int main(void) {
         }
 
         sceVideoOutSubmitFlip(videoHandle, currentBuffer, ORBIS_VIDEO_OUT_FLIP_VSYNC, 0);
-
-        OrbisKernelEvent ev;
-        int outCount = 0;
-        sceKernelWaitEqueue(flipQueue, &ev, 1, &outCount, nullptr);
-
         currentBuffer = (currentBuffer + 1) % kNumBuffers;
     }
 }
