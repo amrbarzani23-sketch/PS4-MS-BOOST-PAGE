@@ -57,10 +57,12 @@ jobs:
                 -L"$LIB_DIR" -lc -lkernel -lc++ -lSceVideoOut -lSceUserService -lScePad
             '
 
-      - name: Build create-fself and generate eboot.bin
+      - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.22"
+
+      - name: Build create-fself and generate eboot.bin
         run: |
           set -euo pipefail
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
