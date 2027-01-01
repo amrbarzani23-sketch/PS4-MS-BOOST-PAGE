@@ -15,124 +15,76 @@ on:
         required: true
         default: "Rave34"
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build-pkg:
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache OpenOrbis toolchain
-        uses: actions/cache@v4
-        with:
-          path: /tmp/oo
-          key: rave34-openorbis-v1
-
-      - name: Install OpenOrbis PS4 Toolchain
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang lld curl tar python3 ca-certificates
-          mkdir -p /tmp/oo
-          if [ ! -d /tmp/oo/bin/linux ]; then
-            curl -fsSL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/OpenOrbis-PS4-Toolchain-Linux.tar.gz \
-              | tar -xz -C /tmp/oo
-            OO_ROOT=$(find /tmp/oo -maxdepth 2 -type d -name "OpenOrbis*" | head -n 1)
-            if [ -n "$OO_ROOT" ] && [ "$OO_ROOT" != "/tmp/oo" ]; then
-              cp -rn "$OO_ROOT"/. /tmp/oo/
-            fi
-          fi
-          test -x /tmp/oo/bin/linux/create-fself
-          test -x /tmp/oo/bin/linux/PkgTool.Core
-          echo "OO_PS4_TOOLCHAIN=/tmp/oo" >> "$GITHUB_ENV"
-          echo "PATH=/tmp/oo/bin/linux:$PATH" >> "$GITHUB_ENV"
-
-      - name: Compile eboot.bin & build valid fPKG
+      - name: Build & package Rave34 fPKG in OpenOrbis container
         env:
           TITLE_ID: ${{ inputs.title_id }}
           APP_TITLE: ${{ inputs.app_title }}
         run: |
           set -euo pipefail
-          mkdir -p src pkg_src/sce_sys dist build_elf
+          mkdir -p pkg_src/sce_sys dist build_elf
 
-          test -f src/main.cpp
+          docker run --rm \
+            -v "$PWD":/work \
+            -w /work \
+            -e TITLE_ID="$TITLE_ID" \
+            -e APP_TITLE="$APP_TITLE" \
+            openorbisofficial/toolchain:latest \
+            bash -lc '
+              set -euo pipefail
+              OO_DIR="${OO_PS4_TOOLCHAIN:-/opt/OpenOrbis/PS4Toolchain}"
+              test -d "$OO_DIR"
 
-          clang++ -target x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
-            -march=btver2 -mtune=btver2 -O3 \
-            -I"$OO_PS4_TOOLCHAIN/include" \
-            -c src/main.cpp -o build_elf/main.o
+              clang++ -target x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
+                -march=btver2 -mtune=btver2 -O3 \
+                -I"$OO_DIR/include" \
+                -c src/main.cpp -o build_elf/main.o
 
-          ld.lld -m elf_x86_64_fbsd -pie --script "$OO_PS4_TOOLCHAIN/link.x" \
-            --eh-frame-hdr -o build_elf/eboot.elf \
-            "$OO_PS4_TOOLCHAIN/lib/crt1.o" build_elf/main.o \
-            -L"$OO_PS4_TOOLCHAIN/lib" -lc -lkernel -lc++ -lSceVideoOut -lSceUserService -lScePad
+              ld.lld -m elf_x86_64_fbsd -pie --script "$OO_DIR/link.x" \
+                --eh-frame-hdr -o build_elf/eboot.elf \
+                "$OO_DIR/lib/crt1.o" build_elf/main.o \
+                -L"$OO_DIR/lib" -lc -lkernel -lc++ -lSceVideoOut -lSceUserService -lScePad
 
-          "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
-            -in build_elf/eboot.elf \
-            --out build_elf/eboot.oelf \
-            --eboot pkg_src/eboot.bin \
-            --paid 0x3800000000000011
+              "$OO_DIR/bin/linux/create-fself" \
+                -in build_elf/eboot.elf \
+                --out build_elf/eboot.oelf \
+                -eboot pkg_src/eboot.bin \
+                --paid 0x3800000000000011
 
-          PKG_TOOL="$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
-          "$PKG_TOOL" sfo_new pkg_src/sce_sys/param.sfo
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-RAVE340000000001"
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "$APP_TITLE"
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo APP_VER --type Utf8 --maxsize 8 --value "01.00"
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value "01.00"
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo CATEGORY --type Utf8 --maxsize 4 --value "gd"
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo ATTRIBUTE --type Integer --maxsize 4 --value 0
-          "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
+              PKG_TOOL="$OO_DIR/bin/linux/PkgTool.Core"
+              "$PKG_TOOL" sfo_new pkg_src/sce_sys/param.sfo
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-RAVE340000000001"
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "$APP_TITLE"
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo APP_VER --type Utf8 --maxsize 8 --value "01.00"
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo VERSION --type Utf8 --maxsize 8 --value "01.00"
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo CATEGORY --type Utf8 --maxsize 4 --value "gd"
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo ATTRIBUTE --type Integer --maxsize 4 --value 0
+              "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
 
-          if [ -f sce_sys/icon0.png ]; then
-            cp sce_sys/icon0.png pkg_src/sce_sys/icon0.png
-          else
-            cat <<'PY' > build_elf/make_icon.py
-import struct, zlib
-def png(w, h, rgba):
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    raw = b"".join(b"\x00" + rgba * w for _ in range(h))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-open("pkg_src/sce_sys/icon0.png", "wb").write(png(512, 512, b"\x0b\x12\x22\xff"))
-PY
-            python3 build_elf/make_icon.py
-          fi
+              if [ -f sce_sys/icon0.png ]; then
+                cp sce_sys/icon0.png pkg_src/sce_sys/icon0.png
+              else
+                python3 -c "import struct,zlib; c=lambda t,d: struct.pack(\">I\",len(d))+t+d+struct.pack(\">I\",zlib.crc32(t+d)&0xffffffff); raw=b\"\".join(b\"\\x00\"+b\"\\x0b\\x12\\x22\\xff\"*512 for _ in range(512)); open(\"pkg_src/sce_sys/icon0.png\",\"wb\").write(b\"\\x89PNG\\r\\n\\x1a\\n\"+c(b\"IHDR\",struct.pack(\">IIBBBBB\",512,512,8,6,0,0,0))+c(b\"IDAT\",zlib.compress(raw))+c(b\"IEND\",b\"\"))"
+              fi
 
-          cat <<'PY' > build_elf/make_gp4.py
-import os, xml.etree.ElementTree as ET
-title_id = os.environ["TITLE_ID"]
-content_id = f"IV0000-{title_id}_00-RAVE340000000001"
-pkg = ET.Element("psproject", fmt="gp4", version="1000")
-vol = ET.SubElement(pkg, "volume")
-ET.SubElement(vol, "volume_type").text = "pkg_ps4_app"
-ET.SubElement(vol, "volume_id").text = "PS4VOLUME"
-ET.SubElement(vol, "volume_ts").text = "2026-12-31 00:00:00"
-ET.SubElement(vol, "package", content_id=content_id, passcode="00000000000000000000000000000000", storage_type="digital50", app_type="full")
-files = ET.SubElement(pkg, "files", img_no="0")
-for root, _, fnames in os.walk("pkg_src"):
-    for fn in fnames:
-        full = os.path.join(root, fn)
-        rel = os.path.relpath(full, "pkg_src").replace("\\", "/")
-        ET.SubElement(files, "file", targ_path=rel, orig_path=full)
-rootdir = ET.SubElement(pkg, "rootdir")
-ET.SubElement(rootdir, "dir", targ_name="sce_sys")
-ET.ElementTree(pkg).write("app.gp4", encoding="utf-8", xml_declaration=True)
-PY
-          python3 build_elf/make_gp4.py
+              python3 -c "import os,xml.etree.ElementTree as ET; tid=os.environ[\"TITLE_ID\"]; cid=f\"IV0000-{tid}_00-RAVE340000000001\"; pkg=ET.Element(\"psproject\",fmt=\"gp4\",version=\"1000\"); vol=ET.SubElement(pkg,\"volume\"); ET.SubElement(vol,\"volume_type\").text=\"pkg_ps4_app\"; ET.SubElement(vol,\"volume_id\").text=\"PS4VOLUME\"; ET.SubElement(vol,\"volume_ts\").text=\"2027-01-01 00:00:00\"; ET.SubElement(vol,\"package\",content_id=cid,passcode=\"00000000000000000000000000000000\",storage_type=\"digital50\",app_type=\"full\"); files=ET.SubElement(pkg,\"files\",img_no=\"0\"); [ET.SubElement(files,\"file\",targ_path=os.path.relpath(os.path.join(r,fn),\"pkg_src\").replace(\"\\\\\",\"/\"),orig_path=os.path.join(r,fn)) for r,_,fns in os.walk(\"pkg_src\") for fn in fns]; rd=ET.SubElement(pkg,\"rootdir\"); ET.SubElement(rd,\"dir\",targ_name=\"sce_sys\"); ET.ElementTree(pkg).write(\"app.gp4\",encoding=\"utf-8\",xml_declaration=True)"
 
-          "$PKG_TOOL" pkg_build app.gp4 dist
-          ls -lh dist/*.pkg
+              "$PKG_TOOL" pkg_build app.gp4 dist
+              ls -lh dist/*.pkg
+            '
 
-      - name: Publish direct .pkg to GitHub Release (NO ZIP)
+      - name: Publish direct .pkg to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rave34-pkg-${{ github.run_number }}
           name: Rave34 PS4 PKG Build ${{ github.run_number }}
-          body: Download the .pkg directly below (not zipped) and install via GoldHEN Package Installer.
+          body: Download the .pkg directly and install with GoldHEN Debug Settings -> Game -> Package Installer.
           files: dist/*.pkg
