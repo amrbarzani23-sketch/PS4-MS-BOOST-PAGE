@@ -42,26 +42,48 @@ jobs:
             openorbisofficial/toolchain:latest \
             bash -lc '
               set -euo pipefail
-              OO_DIR="${OO_PS4_TOOLCHAIN:-/opt/OpenOrbis/PS4Toolchain}"
-              test -d "$OO_DIR"
+
+              echo "Env SDK vars: OO_PS4_TOOLCHAIN=${OO_PS4_TOOLCHAIN:-} OPENORBIS=${OPENORBIS:-}"
+              find / -maxdepth 4 \( -name "create-fself" -o -name "PkgTool.Core" -o -name "link.x" \) 2>/dev/null | head -n 40 || true
+
+              FSELF_BIN=$(command -v create-fself || find / -name "create-fself" -type f 2>/dev/null | head -n 1 || true)
+              PKG_TOOL=$(command -v PkgTool.Core || find / -name "PkgTool.Core" -type f 2>/dev/null | head -n 1 || true)
+              LINK_X=$(find / -name "link.x" -type f 2>/dev/null | head -n 1 || true)
+              OO_INC=$(find / -type d -path "*/include/orbis" 2>/dev/null | head -n 1 | xargs -r dirname || true)
+              OO_LIB=$(dirname "${LINK_X:-/nonexistent}")/lib
+
+              test -n "$FSELF_BIN" && test -x "$FSELF_BIN" || { echo "ERROR: create-fself not found in image"; exit 1; }
+              test -n "$PKG_TOOL" && test -x "$PKG_TOOL" || { echo "ERROR: PkgTool.Core not found in image"; exit 1; }
+              test -n "$LINK_X" || { echo "ERROR: link.x not found in image"; exit 1; }
+              test -n "$OO_INC" || { echo "ERROR: orbis include dir not found in image"; exit 1; }
+
+              echo "Using FSELF_BIN=$FSELF_BIN"
+              echo "Using PKG_TOOL=$PKG_TOOL"
+              echo "Using LINK_X=$LINK_X"
+              echo "Using OO_INC=$OO_INC"
 
               clang++ -target x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
                 -march=btver2 -mtune=btver2 -O3 \
-                -I"$OO_DIR/include" \
+                -I"$OO_INC" \
                 -c src/main.cpp -o build_elf/main.o
 
-              ld.lld -m elf_x86_64_fbsd -pie --script "$OO_DIR/link.x" \
+              CRT1=$(find "$(dirname "$LINK_X")" -name "crt1.o" 2>/dev/null | head -n 1 || true)
+              ld.lld -m elf_x86_64_fbsd -pie --script "$LINK_X" \
                 --eh-frame-hdr -o build_elf/eboot.elf \
-                "$OO_DIR/lib/crt1.o" build_elf/main.o \
-                -L"$OO_DIR/lib" -lc -lkernel -lc++ -lSceVideoOut -lSceUserService -lScePad
+                ${CRT1:+"$CRT1"} build_elf/main.o \
+                -L"$OO_LIB" -lc -lkernel -lc++ -lSceVideoOut -lSceUserService -lScePad
 
-              "$OO_DIR/bin/linux/create-fself" \
+              "$FSELF_BIN" \
                 -in build_elf/eboot.elf \
                 --out build_elf/eboot.oelf \
                 -eboot pkg_src/eboot.bin \
+                --paid 0x3800000000000011 || \
+              "$FSELF_BIN" \
+                -in build_elf/eboot.elf \
+                --out build_elf/eboot.oelf \
+                --eboot pkg_src/eboot.bin \
                 --paid 0x3800000000000011
 
-              PKG_TOOL="$OO_DIR/bin/linux/PkgTool.Core"
               "$PKG_TOOL" sfo_new pkg_src/sce_sys/param.sfo
               "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
               "$PKG_TOOL" sfo_setentry pkg_src/sce_sys/param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value "IV0000-${TITLE_ID}_00-RAVE340000000001"
